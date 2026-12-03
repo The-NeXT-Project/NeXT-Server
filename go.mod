@@ -7,8 +7,8 @@ require (
 	github.com/getsentry/sentry-go v0.50.0
 	github.com/gofrs/uuid/v5 v5.5.1
 	github.com/pires/go-proxyproto v0.16.0
-	github.com/sagernet/sing v0.9.7-0.20261125120655-610c8699131b
-	github.com/sagernet/sing-box v1.14.5
+	github.com/sagernet/sing v0.9.7-0.20261127131305-db09250ecaed
+	github.com/sagernet/sing-box v1.14.6
 	github.com/sagernet/sing-quic v0.7.2-0.20261126024618-6fa4bb84d0bd
 	github.com/sagernet/sing-shadowsocks v0.2.9-0.20260929204512-65740e0f0e3e
 	github.com/sagernet/sing-vmess v0.2.9-0.20261124075649-4acc92a6f6c6
