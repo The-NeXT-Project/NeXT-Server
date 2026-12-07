@@ -1,5 +1,12 @@
 # Changelog
 
+## v1.3.2
+
+### Changed
+
+- ACME certificates now use ECDSA P-384 keys by default instead of P-256.
+- Updated `sing-box` to `v1.14.8` and its matching `sagernet` dependencies.
+
 ## v1.3.0
 
 ### Added
