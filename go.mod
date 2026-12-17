@@ -5,7 +5,7 @@ go 1.27.4
 require (
 	github.com/anytls/sing-anytls v0.0.13
 	github.com/caddyserver/certmagic v0.25.6
-	github.com/getsentry/sentry-go v0.50.0
+	github.com/getsentry/sentry-go v0.50.1
 	github.com/gofrs/uuid/v5 v5.5.1
 	github.com/pires/go-proxyproto v0.16.0
 	github.com/sagernet/sing v0.9.7-0.20261206004712-46da6330808e
