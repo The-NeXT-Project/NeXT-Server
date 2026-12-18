@@ -63,6 +63,7 @@ func refusedUDP(t *testing.T, dialer N.Dialer, destination M.Socksaddr) {
 }
 
 func TestPrivateDestinationsRefused(t *testing.T) {
+	t.Parallel()
 	tcpEcho, udpEcho := startEcho(t)
 	port := freePort(t)
 	_, panelServer := newFakePanel(t, 14, map[string]any{"offset_port_node": port, "host": "node.example.com"}, testUsers())
