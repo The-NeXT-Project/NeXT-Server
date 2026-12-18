@@ -55,11 +55,34 @@ jobs:
 
       - name: Set up Go
         uses: actions/setup-go@v7
+        id: go
         with:
           go-version-file: go.mod
           check-latest: true
+          # The cache is kept below. setup-go keys it on go.sum alone, without
+          # a fallback and without the architecture: the three jobs shared one
+          # key, a go.sum change (most dependency bumps) started from an empty
+          # cache, and vet alone took two minutes compiling every dependency.
+          cache: false
 
+      # The key follows go.sum and the architecture; a run with a new go.sum
+      # starts from the newest cache of the same Go version and architecture,
+      # so only the packages that changed are compiled again.
+      - name: Go module and build cache
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/go/pkg/mod
+            ~/.cache/go-build
+          key: go-${{ runner.os }}-${{ steps.go.outputs.go-version }}-${{ matrix.goarch }}-${{ hashFiles('go.sum') }}
+          restore-keys: |
+            go-${{ runner.os }}-${{ steps.go.outputs.go-version }}-${{ matrix.goarch }}-
+
+      # None of this module's own files depend on the architecture, so vetting
+      # it for each target would only repeat the same checks; the Build step
+      # below still compiles every target.
       - name: Vet
+        if: matrix.goarch == 'amd64'
         run: |
           go vet -tags "$TAGS" ./...
           go vet -tags "$ALL_TAGS" ./...

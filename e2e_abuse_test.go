@@ -67,6 +67,7 @@ func detectLogged(panel *fakePanel, userID int, ruleID int) func() bool {
 }
 
 func TestAbuseP2PRefused(t *testing.T) {
+	t.Parallel()
 	tcpEcho, udpEcho := startEcho(t)
 	panel, dialer, _ := startAbuseNode(t, &option.AbuseOptions{
 		P2P: option.AbuseCheckOptions{RuleID: 21},
@@ -117,6 +118,7 @@ func TestAbuseP2PRefused(t *testing.T) {
 }
 
 func TestAbuseBlockedPorts(t *testing.T) {
+	t.Parallel()
 	blockedTCP, blockedUDP := startEcho(t)
 	openTCP, openUDP := startEcho(t)
 	panel, dialer, _ := startAbuseNode(t, &option.AbuseOptions{
@@ -133,6 +135,7 @@ func TestAbuseBlockedPorts(t *testing.T) {
 }
 
 func TestAbusePortScanBans(t *testing.T) {
+	t.Parallel()
 	tcpEcho, _ := startEcho(t)
 	panel, dialer, otherDialer := startAbuseNode(t, &option.AbuseOptions{
 		BanDuration: badoption.Duration(time.Minute),
@@ -174,6 +177,7 @@ func TestAbusePortScanBans(t *testing.T) {
 }
 
 func TestAbuseFloodBans(t *testing.T) {
+	t.Parallel()
 	tcpEcho, udpEcho := startEcho(t)
 	panel, dialer, otherDialer := startAbuseNode(t, &option.AbuseOptions{
 		Flood: option.AbuseFloodOptions{
@@ -199,6 +203,7 @@ func TestAbuseFloodBans(t *testing.T) {
 }
 
 func TestAbuseBruteForceBans(t *testing.T) {
+	t.Parallel()
 	tcpEcho, _ := startEcho(t)
 	panel, dialer, otherDialer := startAbuseNode(t, &option.AbuseOptions{
 		BruteForce: option.AbuseBruteForceOptions{
@@ -223,6 +228,7 @@ func TestAbuseBruteForceBans(t *testing.T) {
 }
 
 func TestAbuseSignaturesRefuse(t *testing.T) {
+	t.Parallel()
 	tcpEcho, _ := startEcho(t)
 	panel, dialer, _ := startAbuseNode(t, &option.AbuseOptions{
 		Exploits: option.AbuseCheckOptions{RuleID: 26},
@@ -244,6 +250,7 @@ func TestAbuseSignaturesRefuse(t *testing.T) {
 }
 
 func TestAbuseDisabled(t *testing.T) {
+	t.Parallel()
 	tcpEcho, _ := startEcho(t)
 	_, dialer, _ := startAbuseNode(t, &option.AbuseOptions{
 		Disabled: true,
