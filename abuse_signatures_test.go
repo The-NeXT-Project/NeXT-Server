@@ -136,3 +136,56 @@ func TestSignatureURLUpdates(t *testing.T) {
 		t.Error("lost the remote signatures")
 	}
 }
+
+func TestSignatureURLRejectsHTTPDowngradeAndRetriesBadBody(t *testing.T) {
+	plainServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Write([]byte(`{"signatures": []}`))
+	}))
+	defer plainServer.Close()
+
+	var attempt atomic.Int32
+	tlsServer := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/redirect":
+			http.Redirect(w, r, plainServer.URL, http.StatusFound)
+		case "/flaky":
+			if r.Header.Get("If-None-Match") == `"v2"` {
+				w.WriteHeader(http.StatusNotModified)
+				return
+			}
+			w.Header().Set("ETag", `"v2"`)
+			if attempt.Add(1) == 1 {
+				w.Write([]byte(`{"signatures": [broken`))
+				return
+			}
+			w.Write([]byte(`{"signatures": [{"name": "recovered", "regex": "recover-me"}]}`))
+		}
+	}))
+	defer tlsServer.Close()
+
+	set, err := newSignatureSet(option.AbuseSignaturesOptions{URL: tlsServer.URL + "/redirect"}, true, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Preserve CheckRedirect while trusting httptest's TLS certificate.
+	set.client.Transport = tlsServer.Client().Transport
+	if _, err = set.refresh(context.Background()); err == nil {
+		t.Fatal("followed redirect from https to http")
+	}
+
+	flakySet, err := newSignatureSet(option.AbuseSignaturesOptions{URL: tlsServer.URL + "/flaky"}, true, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	flakySet.client.Transport = tlsServer.Client().Transport
+	if _, err = flakySet.refresh(context.Background()); err == nil {
+		t.Fatal("broken JSON did not return an error")
+	}
+	// ETag must not have been cached on the failed parse, so the next refresh recovers.
+	if _, err = flakySet.refresh(context.Background()); err != nil {
+		t.Fatalf("second refresh failed: %v", err)
+	}
+	if !slices.Contains(signatureNames(flakySet), "recovered") {
+		t.Fatal("failed to recover after transient bad response")
+	}
+}

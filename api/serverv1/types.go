@@ -2,6 +2,8 @@ package serverv1
 
 import (
 	"encoding/json"
+	"errors"
+	"math"
 	"strconv"
 	"strings"
 )
@@ -27,8 +29,19 @@ func (n *Number) UnmarshalJSON(content []byte) error {
 		if err != nil {
 			return err
 		}
+		if math.IsNaN(value) || math.IsInf(value, 0) {
+			return errors.New("non-finite number")
+		}
 		*n = Number(value)
 		return nil
 	}
-	return json.Unmarshal(content, (*float64)(n))
+	var value float64
+	if err := json.Unmarshal(content, &value); err != nil {
+		return err
+	}
+	if math.IsNaN(value) || math.IsInf(value, 0) {
+		return errors.New("non-finite number")
+	}
+	*n = Number(value)
+	return nil
 }

@@ -6,8 +6,11 @@ import (
 	"net/netip"
 	"strings"
 	"sync/atomic"
+	"time"
 
 	boxAdapter "github.com/sagernet/sing-box/adapter"
+	boxDialer "github.com/sagernet/sing-box/common/dialer"
+	C "github.com/sagernet/sing-box/constant"
 	"github.com/sagernet/sing/common"
 	"github.com/sagernet/sing/common/buf"
 	"github.com/sagernet/sing/common/bufio"
@@ -22,7 +25,25 @@ var privatePrefixes = []netip.Prefix{
 	netip.MustParsePrefix("0.0.0.0/8"),
 	// Carrier-grade NAT, which Tailscale uses too.
 	netip.MustParsePrefix("100.64.0.0/10"),
-	netip.MustParsePrefix("255.255.255.255/32"),
+	// IETF protocol assignments (DS-Lite, NAT64/PCP discovery).
+	netip.MustParsePrefix("192.0.0.0/24"),
+	// Benchmarking / proxy fake-IP / internal overlays (RFC 2544).
+	netip.MustParsePrefix("198.18.0.0/15"),
+	// Reserved / Class E (includes 255.255.255.255/32).
+	netip.MustParsePrefix("240.0.0.0/4"),
+	// IPv6 NAT64 well-known and local-use prefixes (RFC 6052, RFC 8215).
+	netip.MustParsePrefix("64:ff9b::/96"),
+	netip.MustParsePrefix("64:ff9b:1::/48"),
+	// IPv6 discard-only (RFC 6666), SIIT IPv4-translated (RFC 2765) and
+	// deprecated site-local (RFC 3879).
+	netip.MustParsePrefix("100::/64"),
+	netip.MustParsePrefix("::ffff:0:0:0/96"),
+	netip.MustParsePrefix("fec0::/10"),
+}
+
+func isLocalhostDomain(fqdn string) bool {
+	name := strings.TrimSuffix(strings.ToLower(fqdn), ".")
+	return name == "localhost" || strings.HasSuffix(name, ".localhost")
 }
 
 // privateAddress reports whether addr is the node itself or a network only
@@ -107,6 +128,9 @@ func (s *Server) checkDestination(metadata *boxAdapter.InboundContext) error {
 	if metadata.Destination.IsIP() && s.local.refusedAddress(metadata.Destination.Addr) {
 		return E.New("private destination refused: ", metadata.Destination)
 	}
+	if metadata.Destination.IsFqdn() && isLocalhostDomain(metadata.Destination.Fqdn) {
+		return E.New("private destination refused: ", metadata.Destination)
+	}
 	if len(metadata.DestinationAddresses) > 0 {
 		public := common.Filter(metadata.DestinationAddresses, func(addr netip.Addr) bool { return !s.local.refusedAddress(addr) })
 		if len(public) == 0 {
@@ -128,8 +152,13 @@ type privateFilterDialer struct {
 	local       *localAddresses
 }
 
+var _ boxDialer.ParallelNetworkDialer = (*privateFilterDialer)(nil)
+
 func (d *privateFilterDialer) refuses(destination M.Socksaddr) bool {
 	if destination.IsFqdn() {
+		if isLocalhostDomain(destination.Fqdn) {
+			return true
+		}
 		return !d.passDomains
 	}
 	// An unresolved domain written to a UDP socket arrives with no address,
@@ -137,9 +166,37 @@ func (d *privateFilterDialer) refuses(destination M.Socksaddr) bool {
 	return !destination.Addr.IsValid() || d.local.refusedAddress(destination.Addr)
 }
 
+func (d *privateFilterDialer) filterAddresses(destination M.Socksaddr, addresses []netip.Addr) ([]netip.Addr, error) {
+	if len(addresses) == 0 {
+		if d.refuses(destination) {
+			return nil, E.New("private destination refused: ", destination)
+		}
+		return nil, nil
+	}
+	public := common.Filter(addresses, func(addr netip.Addr) bool { return !d.local.refusedAddress(addr) })
+	if len(public) == 0 {
+		return nil, E.New("private destination refused: ", destination)
+	}
+	return public, nil
+}
+
 func (d *privateFilterDialer) DialContext(ctx context.Context, network string, destination M.Socksaddr) (net.Conn, error) {
 	if d.refuses(destination) {
 		return nil, E.New("private destination refused: ", destination)
+	}
+	return d.Dialer.DialContext(ctx, network, destination)
+}
+
+func (d *privateFilterDialer) DialParallelNetwork(ctx context.Context, network string, destination M.Socksaddr, destinationAddresses []netip.Addr, strategy *C.NetworkStrategy, fallbackDelay time.Duration) (net.Conn, error) {
+	addresses, err := d.filterAddresses(destination, destinationAddresses)
+	if err != nil {
+		return nil, err
+	}
+	if parallelDialer, ok := d.Dialer.(boxDialer.ParallelNetworkDialer); ok {
+		return parallelDialer.DialParallelNetwork(ctx, network, destination, addresses, strategy, fallbackDelay)
+	}
+	if len(addresses) > 0 {
+		return N.DialSerial(ctx, d.Dialer, network, destination, addresses)
 	}
 	return d.Dialer.DialContext(ctx, network, destination)
 }
@@ -155,11 +212,43 @@ func (d *privateFilterDialer) ListenPacket(ctx context.Context, destination M.So
 	return &privateFilterPacketConn{NetPacketConn: bufio.NewPacketConn(conn), dialer: d}, nil
 }
 
+func (d *privateFilterDialer) ListenSerialNetworkPacket(ctx context.Context, destination M.Socksaddr, destinationAddresses []netip.Addr, strategy *C.NetworkStrategy) (net.PacketConn, netip.Addr, error) {
+	addresses, err := d.filterAddresses(destination, destinationAddresses)
+	if err != nil {
+		return nil, netip.Addr{}, err
+	}
+	var (
+		conn net.PacketConn
+		addr netip.Addr
+	)
+	if parallelDialer, ok := d.Dialer.(boxDialer.ParallelNetworkDialer); ok {
+		conn, addr, err = parallelDialer.ListenSerialNetworkPacket(ctx, destination, addresses, strategy)
+	} else if len(addresses) > 0 {
+		conn, addr, err = N.ListenSerial(ctx, d.Dialer, destination, addresses)
+	} else {
+		conn, err = d.Dialer.ListenPacket(ctx, destination)
+	}
+	if err != nil {
+		return nil, netip.Addr{}, err
+	}
+	return &privateFilterPacketConn{NetPacketConn: bufio.NewPacketConn(conn), dialer: d}, addr, nil
+}
+
 // privateFilterPacketConn drops packets to refused destinations, as a
-// firewall would, so that the rest of the session carries on.
+// firewall would, so that the rest of the session carries on. It only
+// filters writes, so reads unwrap directly to the underlying socket (keeping
+// recvmmsg/zero-copy packet reads active).
 type privateFilterPacketConn struct {
 	N.NetPacketConn
 	dialer *privateFilterDialer
+}
+
+func (c *privateFilterPacketConn) Upstream() any {
+	return c.NetPacketConn
+}
+
+func (c *privateFilterPacketConn) ReaderReplaceable() bool {
+	return true
 }
 
 func (c *privateFilterPacketConn) WritePacket(buffer *buf.Buffer, destination M.Socksaddr) error {

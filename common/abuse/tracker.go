@@ -1,6 +1,7 @@
 package abuse
 
 import (
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -115,7 +116,59 @@ type floodWindow struct {
 
 func normalize(destination M.Socksaddr) M.Socksaddr {
 	destination.Addr = destination.Addr.Unmap()
+	if destination.Fqdn != "" {
+		destination.Fqdn = strings.TrimSuffix(strings.ToLower(destination.Fqdn), ".")
+	}
 	return destination
+}
+
+// ConnectUDP counts a new UDP session toward flood thresholds, and toward
+// per-destination thresholds when destination is known.
+func (t *Tracker) ConnectUDP(limits *Limits, now time.Time, destination M.Socksaddr) (Verdict, bool) {
+	if !limits.floods() {
+		return Verdict{}, false
+	}
+	destination = normalize(destination)
+	known := destination.IsFqdn() || (destination.Addr.IsValid() && !destination.Addr.IsUnspecified())
+	t.access.Lock()
+	defer t.access.Unlock()
+	window := &t.flood
+	if now.Sub(window.start) >= limits.FloodWindow {
+		*window = floodWindow{start: now}
+	}
+	window.total++
+	if limits.Connections > 0 && window.total > limits.Connections {
+		return t.trip(Flood, F.ToString(window.total, " connections within ", limits.FloodWindow.String()))
+	}
+	if known && limits.ConnectionsPerDestination > 0 {
+		count, seen := window.destinations[destination]
+		if seen || len(window.destinations) < maxKeys {
+			if window.destinations == nil {
+				window.destinations = make(map[M.Socksaddr]int)
+			}
+			count++
+			window.destinations[destination] = count
+		}
+		if count > limits.ConnectionsPerDestination {
+			return t.trip(Flood, F.ToString(count, " connections to ", destination.String(), " within ", limits.FloodWindow.String()))
+		}
+	}
+	return Verdict{}, false
+}
+
+// Prune releases expired window maps for idle users.
+func (t *Tracker) Prune(limits *Limits, now time.Time) {
+	t.access.Lock()
+	if !t.scan.start.IsZero() && limits.ScanWindow > 0 && now.Sub(t.scan.start) >= limits.ScanWindow {
+		t.scan = scanWindow{}
+	}
+	if !t.flood.start.IsZero() && limits.FloodWindow > 0 && now.Sub(t.flood.start) >= limits.FloodWindow {
+		t.flood = floodWindow{}
+	}
+	if !t.login.start.IsZero() && limits.LoginWindow > 0 && now.Sub(t.login.start) >= limits.LoginWindow {
+		t.login = loginWindow{}
+	}
+	t.access.Unlock()
 }
 
 // Connect counts a new connection to destination, and returns the threshold

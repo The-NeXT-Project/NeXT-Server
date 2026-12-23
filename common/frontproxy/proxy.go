@@ -13,12 +13,16 @@ import (
 // New returns a dialer that connects through the front proxy. Domains are
 // sent to the proxy unresolved; ResolveDomain is applied by the router.
 func New(dialer N.Dialer, options option.FrontProxyOptions) (N.Dialer, error) {
+	server := M.ParseSocksaddr(options.Server)
+	if !server.IsValid() || server.Port == 0 {
+		return nil, E.New("invalid front proxy server: ", options.Server)
+	}
 	dialer = serverDialer{dialer}
 	var proxyDialer N.Dialer
 	if options.Type == option.FrontProxyTypeHTTP {
 		proxyDialer = http.NewClient(http.Options{
 			Dialer:   dialer,
-			Server:   M.ParseSocksaddr(options.Server),
+			Server:   server,
 			Username: options.Username,
 			Password: options.Password,
 		})
@@ -34,7 +38,7 @@ func New(dialer N.Dialer, options option.FrontProxyOptions) (N.Dialer, error) {
 		default:
 			return nil, E.New("unknown front proxy type: ", options.Type)
 		}
-		proxyDialer = socks.NewClient(dialer, M.ParseSocksaddr(options.Server), socksVersion, options.Username, options.Password)
+		proxyDialer = socks.NewClient(dialer, server, socksVersion, options.Username, options.Password)
 	}
 	return proxyDialer, nil
 }

@@ -6,8 +6,11 @@ import (
 	"net/netip"
 	"slices"
 	"testing"
+	"time"
 
 	boxAdapter "github.com/sagernet/sing-box/adapter"
+	boxDialer "github.com/sagernet/sing-box/common/dialer"
+	C "github.com/sagernet/sing-box/constant"
 	"github.com/sagernet/sing/common/buf"
 	M "github.com/sagernet/sing/common/metadata"
 	N "github.com/sagernet/sing/common/network"
@@ -20,6 +23,8 @@ func TestPrivateAddress(t *testing.T) {
 		"127.0.0.1", "::1", "10.1.2.3", "172.16.0.1", "192.168.1.1", "fc00::1",
 		"169.254.169.254", "fe80::1", "100.64.0.1", "0.0.0.0", "0.1.2.3", "::",
 		"::ffff:127.0.0.1", "::ffff:10.0.0.1", "224.0.0.1", "ff02::1", "255.255.255.255",
+		"192.0.0.1", "198.18.0.1", "240.0.0.1",
+		"64:ff9b::169.254.169.254", "64:ff9b:1::127.0.0.1", "100::1", "::ffff:0:127.0.0.1", "fec0::1",
 	} {
 		if !privateAddress(netip.MustParseAddr(address)) {
 			t.Error(address, " is not private")
@@ -151,5 +156,51 @@ func TestOwnAddressesRefused(t *testing.T) {
 	conn.(N.NetPacketConn).WritePacket(buf.As([]byte("ping")).ToOwned(), M.ParseSocksaddrHostPort("2602:f378::5", 53))
 	if len(recorder.written) > 0 {
 		t.Error("wrote to ", recorder.written)
+	}
+	if !conn.(*privateFilterPacketConn).ReaderReplaceable() || conn.(*privateFilterPacketConn).Upstream() == nil {
+		t.Error("privateFilterPacketConn must allow read unwrapping for zero-copy UDP reads")
+	}
+}
+
+type fakeParallelDialer struct {
+	N.Dialer
+	parallelCalled bool
+	gotAddresses   []netip.Addr
+}
+
+func (d *fakeParallelDialer) DialParallelNetwork(_ context.Context, _ string, _ M.Socksaddr, addresses []netip.Addr, _ *C.NetworkStrategy, _ time.Duration) (net.Conn, error) {
+	d.parallelCalled = true
+	d.gotAddresses = addresses
+	a, b := net.Pipe()
+	b.Close()
+	return a, nil
+}
+
+func (d *fakeParallelDialer) ListenSerialNetworkPacket(_ context.Context, _ M.Socksaddr, _ []netip.Addr, _ *C.NetworkStrategy) (net.PacketConn, netip.Addr, error) {
+	return &recordingPacketConn{}, netip.Addr{}, nil
+}
+
+func TestPrivateFilterForwardsParallelDialAndBlocksLocalhost(t *testing.T) {
+	base := &fakeParallelDialer{}
+	var d boxDialer.ParallelNetworkDialer = &privateFilterDialer{Dialer: base, passDomains: true}
+	for _, host := range []string{"localhost", "LOCALHOST.", "app.localhost"} {
+		if _, err := d.DialContext(context.Background(), N.NetworkTCP, M.ParseSocksaddrHostPort(host, 80)); err == nil {
+			t.Errorf("allowed %s with passDomains=true", host)
+		}
+	}
+	conn, err := d.DialParallelNetwork(
+		context.Background(),
+		N.NetworkTCP,
+		M.ParseSocksaddrHostPort("example.com", 443),
+		[]netip.Addr{netip.MustParseAddr("127.0.0.1"), netip.MustParseAddr("64:ff9b::127.0.0.1"), netip.MustParseAddr("93.184.215.14")},
+		nil,
+		0,
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn.Close()
+	if !base.parallelCalled || !slices.Equal(base.gotAddresses, []netip.Addr{netip.MustParseAddr("93.184.215.14")}) {
+		t.Fatalf("parallel dialer called=%v addresses=%v", base.parallelCalled, base.gotAddresses)
 	}
 }

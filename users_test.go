@@ -111,6 +111,26 @@ func TestOnlineIPs(t *testing.T) {
 	if ips := state.onlineIPs(time.Now().Add(time.Second)); len(ips) != 0 {
 		t.Fatal("idle address still reported: ", ips)
 	}
+
+	// Source IP tracking is bounded against IPv6 /64 rotation while active
+	// connection counts stay exact.
+	var closers []func()
+	for i := 0; i < maxTrackedIPs+50; i++ {
+		addr := netip.AddrFrom16([16]byte{0x20, 0x01, 0x0d, 0xb8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, byte(i >> 8), byte(i)})
+		closers = append(closers, state.open(addr))
+	}
+	if got := len(state.onlineIPs(start)); got != maxTrackedIPs {
+		t.Fatalf("tracked %d IPs, want cap %d", got, maxTrackedIPs)
+	}
+	if state.activeConnections() != maxTrackedIPs+50 {
+		t.Fatalf("active connections = %d, want %d", state.activeConnections(), maxTrackedIPs+50)
+	}
+	for _, closeFn := range closers {
+		closeFn()
+	}
+	if state.activeConnections() != 0 {
+		t.Fatalf("active connections after close = %d", state.activeConnections())
+	}
 }
 
 func TestAuditor(t *testing.T) {
@@ -148,6 +168,12 @@ func TestAuditor(t *testing.T) {
 	auditor.restore(logs)
 	if len(auditor.collect()) != 1 {
 		t.Fatal("restored hits lost")
+	}
+	// Payloads beyond maxAuditScan are capped instead of scanning/hex-encoding 64 KiB.
+	large := make([]byte, maxAuditScan+64)
+	copy(large[maxAuditScan:], "torrent")
+	if _, hit := auditor.match("example.com", "", large); hit {
+		t.Fatal("scanned past maxAuditScan")
 	}
 }
 

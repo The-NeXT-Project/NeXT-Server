@@ -77,26 +77,34 @@ func (u *userState) setSpeedLimit(bytesPerSecond uint64) {
 	}
 }
 
+// maxTrackedIPs bounds how many distinct source addresses one user accumulates
+// between online reports (e.g. against IPv6 /64 source-address rotation).
+const maxTrackedIPs = 512
+
 // open records a connection from address and returns the function that
 // records its end.
 func (u *userState) open(address netip.Addr) func() {
 	address = address.Unmap()
 	u.access.Lock()
 	activity := u.ips[address]
-	if activity == nil {
+	if activity == nil && len(u.ips) < maxTrackedIPs {
 		activity = &ipActivity{}
 		u.ips[address] = activity
 	}
-	activity.active++
-	activity.lastSeen = time.Now()
+	if activity != nil {
+		activity.active++
+		activity.lastSeen = time.Now()
+	}
 	u.active++
 	u.access.Unlock()
 	var once sync.Once
 	return func() {
 		once.Do(func() {
 			u.access.Lock()
-			activity.active--
-			activity.lastSeen = time.Now()
+			if activity != nil {
+				activity.active--
+				activity.lastSeen = time.Now()
+			}
 			u.active--
 			u.access.Unlock()
 		})

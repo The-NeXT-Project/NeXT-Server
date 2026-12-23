@@ -106,6 +106,9 @@ func NewServer(ctx context.Context, logger log.ContextLogger, errorReporter repo
 		server.resolveDomain = options.FrontProxy.ResolveDomain
 	}
 	if !options.AllowPrivateDestinations {
+		if !server.resolveDomain {
+			logger.Warn("front_proxy leaves domain resolution to the upstream proxy; set resolve_domain or filter private destinations there")
+		}
 		server.local = &localAddresses{}
 		server.dialer = &privateFilterDialer{Dialer: server.dialer, passDomains: !server.resolveDomain, local: server.local}
 	}
@@ -330,11 +333,13 @@ func (s *Server) applyUsers(users []adapter.User) {
 
 func (s *Server) pushOnce() {
 	since := s.lastPush
-	s.lastPush = time.Now()
+	now := time.Now()
+	s.lastPush = now
 
 	var online []adapter.UserOnline
 	onlineUsers := 0
 	for id, user := range s.users.all() {
+		s.abuse.pruneUser(user, now)
 		addresses := user.onlineIPs(since)
 		if len(addresses) == 0 {
 			continue

@@ -30,6 +30,10 @@ func (a *auditor) enabled() bool {
 	return rules != nil && len(*rules) > 0
 }
 
+// maxAuditScan bounds how much of a first payload detect rules scan and hex
+// encode, preventing 128 KiB per-connection allocations on large packets.
+const maxAuditScan = 16 << 10
+
 // match returns the first rule that matches the connection. Plain rules see
 // the destination host, the sniffed domain and the first payload as text; hex
 // rules see the payload hex encoded, as the panel's rule types describe.
@@ -37,6 +41,9 @@ func (a *auditor) match(host string, domain string, payload []byte) (adapter.Det
 	rules := a.rules.Load()
 	if rules == nil {
 		return adapter.DetectRule{}, false
+	}
+	if len(payload) > maxAuditScan {
+		payload = payload[:maxAuditScan]
 	}
 	var hexPayload string
 	for _, rule := range *rules {

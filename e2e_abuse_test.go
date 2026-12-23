@@ -110,11 +110,21 @@ func TestAbuseP2PRefused(t *testing.T) {
 	if udpEchoes(conn, udpDestination, []byte{0xE4, 0x60}, 2) {
 		t.Fatal("Kad ping got through")
 	}
+	// Mid-session panel detect rules also drop matching UDP packets.
+	panel.update(func(p *fakePanel) {
+		p.rules = []map[string]any{{"id": 99, "name": "udp-secret", "text": "", "regex": `udp-secret-token`, "type": 1}}
+	})
+	time.Sleep(350 * time.Millisecond)
+	if udpEchoes(conn, udpDestination, []byte("payload with udp-secret-token inside"), 2) {
+		t.Fatal("mid-session UDP detect rule packet got through")
+	}
 	if !udpEchoes(conn, udpDestination, []byte("again"), 3) {
-		t.Fatal("the session ended after P2P packets")
+		t.Fatal("the session ended after filtered UDP packets")
 	}
 
-	eventually(t, 5*time.Second, "P2P detect log", detectLogged(panel, 1, 21))
+	eventually(t, 5*time.Second, "P2P and UDP detect logs", func() bool {
+		return detectLogged(panel, 1, 21)() && detectLogged(panel, 1, 99)()
+	})
 }
 
 func TestAbuseBlockedPorts(t *testing.T) {

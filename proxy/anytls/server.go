@@ -4,6 +4,7 @@ import (
 	"context"
 	"net"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -36,6 +37,7 @@ type Server struct {
 	// service is replaced, never updated, when users change: its
 	// UpdateUsers is not safe while connections authenticate.
 	service atomic.Pointer[anytls.Service]
+	users   []anytls.User
 }
 
 func New(options inbound.NodeOptions) (*Server, error) {
@@ -84,6 +86,9 @@ func (s *Server) UpdateUsers(users []adapter.User) error {
 		}
 		anyTLSUsers = append(anyTLSUsers, anytls.User{Name: strconv.Itoa(user.ID), Password: user.Password})
 	}
+	if s.service.Load() != nil && slices.Equal(anyTLSUsers, s.users) {
+		return nil
+	}
 	service, err := anytls.NewService(anytls.ServiceConfig{
 		Users:         anyTLSUsers,
 		PaddingScheme: s.padding,
@@ -93,11 +98,13 @@ func (s *Server) UpdateUsers(users []adapter.User) error {
 	if err != nil {
 		return err
 	}
+	s.users = anyTLSUsers
 	s.service.Store(service)
 	return nil
 }
 
 func (s *Server) newConnection(ctx context.Context, conn net.Conn, metadata boxAdapter.InboundContext, onClose N.CloseHandlerFunc) {
+	conn = inbound.WithFirstReadDeadline(conn, C.TCPTimeout)
 	err := s.service.Load().NewConnection(boxAdapter.WithContext(ctx, &metadata), conn, metadata.Source, onClose)
 	if err != nil {
 		N.CloseOnHandshakeFailure(conn, onClose, err)

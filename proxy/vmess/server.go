@@ -4,6 +4,7 @@ import (
 	"context"
 	"net"
 	"os"
+	"slices"
 	"sync/atomic"
 
 	"github.com/The-NeXT-Project/NeXT-Server/adapter"
@@ -37,6 +38,8 @@ type Server struct {
 	// service is replaced, never updated, when users change: its
 	// UpdateUsers is not safe while connections authenticate.
 	service   atomic.Pointer[vmess.Service[int]]
+	userIDs   []int
+	userUUIDs []string
 	tlsConfig tls.ServerConfig
 	transport boxAdapter.V2RayServerTransport
 }
@@ -99,6 +102,9 @@ func (s *Server) UpdateUsers(users []adapter.User) error {
 		ids = append(ids, user.ID)
 		uuids = append(uuids, user.UUID)
 	}
+	if s.service.Load() != nil && slices.Equal(ids, s.userIDs) && slices.Equal(uuids, s.userUUIDs) {
+		return nil
+	}
 	service := vmess.NewService[int](boxAdapter.NewUpstreamContextHandler(s.newConnectionEx, s.newPacketConnectionEx), s.serviceOptions...)
 	err := service.UpdateUsers(ids, uuids, make([]int, len(ids)))
 	if err != nil {
@@ -108,6 +114,8 @@ func (s *Server) UpdateUsers(users []adapter.User) error {
 	if err != nil {
 		return err
 	}
+	s.userIDs = ids
+	s.userUUIDs = uuids
 	if previous := s.service.Swap(service); previous != nil {
 		// Only stops the legacy alter ID refresh; handshakes in flight keep working.
 		previous.Close()
@@ -116,6 +124,7 @@ func (s *Server) UpdateUsers(users []adapter.User) error {
 }
 
 func (s *Server) newConnection(ctx context.Context, conn net.Conn, metadata boxAdapter.InboundContext, onClose N.CloseHandlerFunc) {
+	inbound.SetHandshakeDeadline(conn)
 	err := s.service.Load().NewConnection(boxAdapter.WithContext(ctx, &metadata), conn, metadata.Source, onClose)
 	if err != nil {
 		N.CloseOnHandshakeFailure(conn, onClose, err)
@@ -124,6 +133,7 @@ func (s *Server) newConnection(ctx context.Context, conn net.Conn, metadata boxA
 }
 
 func (s *Server) newConnectionEx(ctx context.Context, conn net.Conn, metadata boxAdapter.InboundContext, onClose N.CloseHandlerFunc) {
+	inbound.ClearHandshakeDeadline(conn)
 	userID, loaded := auth.UserFromContext[int](ctx)
 	if !loaded {
 		N.CloseOnHandshakeFailure(conn, onClose, os.ErrInvalid)
@@ -137,6 +147,7 @@ func (s *Server) newConnectionEx(ctx context.Context, conn net.Conn, metadata bo
 }
 
 func (s *Server) newPacketConnectionEx(ctx context.Context, conn N.PacketConn, metadata boxAdapter.InboundContext, onClose N.CloseHandlerFunc) {
+	inbound.ClearHandshakeDeadline(conn)
 	userID, loaded := auth.UserFromContext[int](ctx)
 	if !loaded {
 		N.CloseOnHandshakeFailure(conn, onClose, os.ErrInvalid)

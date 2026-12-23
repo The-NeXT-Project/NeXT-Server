@@ -110,6 +110,7 @@ func (s *Server) UpdateUsers(users []adapter.User) error {
 
 //nolint:staticcheck
 func (s *Server) handleConnection(ctx context.Context, conn net.Conn, metadata boxAdapter.InboundContext) {
+	inbound.SetHandshakeDeadline(conn)
 	err := s.service.NewConnection(ctx, conn, boxAdapter.UpstreamMetadata(metadata))
 	N.CloseOnHandshakeFailure(conn, nil, err)
 	if err != nil {
@@ -126,6 +127,7 @@ func (s *Server) NewPacket(buffer *buf.Buffer, source M.Socksaddr) {
 }
 
 func (s *Server) newConnection(ctx context.Context, conn net.Conn, metadata boxAdapter.InboundContext) error {
+	inbound.ClearHandshakeDeadline(conn)
 	userID, loaded := auth.UserFromContext[int](ctx)
 	if !loaded {
 		return os.ErrInvalid

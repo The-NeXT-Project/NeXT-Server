@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net"
+	"net/netip"
 	"slices"
 	"sync/atomic"
 	"syscall"
@@ -14,6 +15,7 @@ import (
 	"github.com/The-NeXT-Project/NeXT-Server/option"
 
 	boxAdapter "github.com/sagernet/sing-box/adapter"
+	boxDialer "github.com/sagernet/sing-box/common/dialer"
 	C "github.com/sagernet/sing-box/constant"
 	"github.com/sagernet/sing-box/log"
 	"github.com/sagernet/sing/common/buf"
@@ -144,16 +146,35 @@ func (g *abuseGuard) refuse(message ...any) error {
 	return abuseRefusal{E.New(message...)}
 }
 
-// admit runs the checks that need only the destination, before anything is
-// read from the connection: the ban, and for TCP blocked ports and the counts
-// that catch floods, port scans and brute force. A UDP session may send anywhere, so
-// filterPackets checks each of its packets instead.
+// checkPre runs cheap checks before payload inspection or DNS resolution:
+// active ban and (for TCP) blocked destination ports.
+func (g *abuseGuard) checkPre(ctx context.Context, user *userState, network string, destination M.Socksaddr) error {
+	now := time.Now()
+	if user.abuse.Banned(now) {
+		return g.refuse("banned on this node: ", destination)
+	}
+	if network == N.NetworkTCP && slices.Contains(g.blockedPorts, destination.Port) {
+		g.hit(ctx, user, abuse.BlockedPort, "", now, destination)
+		return g.refuse("port ", destination.Port, " is blocked: ", destination)
+	}
+	return nil
+}
+
+// admit runs the destination-level checks: the ban, blocked TCP ports, and
+// the counts that catch floods, port scans and brute force. For UDP sessions,
+// flood limits apply to session opens while filterPackets checks each packet
+// for blocked ports, P2P and panel detect rules.
 func (g *abuseGuard) admit(ctx context.Context, user *userState, network string, destination M.Socksaddr) error {
 	now := time.Now()
 	if user.abuse.Banned(now) {
 		return g.refuse("banned on this node: ", destination)
 	}
 	if network != N.NetworkTCP {
+		verdict, crossed := user.abuse.ConnectUDP(&g.limits, now, destination)
+		if crossed {
+			g.ban(ctx, user, verdict, now)
+			return g.refuse("banned on this node: ", destination)
+		}
 		return nil
 	}
 	if slices.Contains(g.blockedPorts, destination.Port) {
@@ -169,6 +190,10 @@ func (g *abuseGuard) admit(ctx context.Context, user *userState, network string,
 		return g.refuse("banned on this node: ", destination)
 	}
 	return nil
+}
+
+func (g *abuseGuard) pruneUser(user *userState, now time.Time) {
+	user.abuse.Prune(&g.limits, now)
 }
 
 // inspectsPayload reports whether the guard needs the first payload.
@@ -215,12 +240,12 @@ func (g *abuseGuard) checkPacket(ctx context.Context, user *userState, metadata 
 	return g.refuse(protocol, " refused: ", metadata.Destination)
 }
 
-// filterPackets drops the packets of a UDP session that go to a blocked port
-// or are P2P, as a firewall would, so that the rest of the session carries
-// on: a full-cone session sends each packet where it says, and a client may
-// well open it with something else.
+// filterPackets drops the packets of a UDP session that go to a blocked port,
+// match P2P, or hit a panel detect rule, as a firewall would, so that the rest
+// of the session carries on: a full-cone session sends each packet where it
+// says, and a client may well open it with something else.
 func (g *abuseGuard) filterPackets(ctx context.Context, user *userState, conn N.PacketConn) N.PacketConn {
-	if !g.p2p && len(g.blockedPorts) == 0 {
+	if !g.p2p && len(g.blockedPorts) == 0 && (g.auditor == nil || !g.auditor.enabled()) {
 		return conn
 	}
 	return &packetFilterConn{PacketConn: conn, ctx: ctx, guard: g, user: user}
@@ -304,6 +329,7 @@ func (g *abuseGuard) report(user *userState, kind abuse.Kind) {
 
 // dialWatch tells whether a connection's dial got through, since the error
 // its close handler gets may come from the dial or from the copy after it.
+// It forwards ParallelNetworkDialer so dual-stack Happy Eyeballs stays active.
 type dialWatch struct {
 	N.Dialer
 	guard     *abuseGuard
@@ -311,18 +337,53 @@ type dialWatch struct {
 	connected atomic.Bool
 }
 
+var _ boxDialer.ParallelNetworkDialer = (*dialWatch)(nil)
+
+func (d *dialWatch) recordConnected() {
+	d.connected.Store(true)
+	d.guard.lastDial.Store(time.Now().UnixNano())
+}
+
 func (d *dialWatch) DialContext(ctx context.Context, network string, destination M.Socksaddr) (net.Conn, error) {
 	conn, err := d.Dialer.DialContext(ctx, network, destination)
 	if err == nil {
-		d.connected.Store(true)
-		d.guard.lastDial.Store(time.Now().UnixNano())
+		d.recordConnected()
 	}
 	return conn, err
 }
 
+func (d *dialWatch) DialParallelNetwork(ctx context.Context, network string, destination M.Socksaddr, destinationAddresses []netip.Addr, strategy *C.NetworkStrategy, fallbackDelay time.Duration) (net.Conn, error) {
+	var (
+		conn net.Conn
+		err  error
+	)
+	if parallelDialer, ok := d.Dialer.(boxDialer.ParallelNetworkDialer); ok {
+		conn, err = parallelDialer.DialParallelNetwork(ctx, network, destination, destinationAddresses, strategy, fallbackDelay)
+	} else if len(destinationAddresses) > 0 {
+		conn, err = N.DialSerial(ctx, d.Dialer, network, destination, destinationAddresses)
+	} else {
+		conn, err = d.Dialer.DialContext(ctx, network, destination)
+	}
+	if err == nil {
+		d.recordConnected()
+	}
+	return conn, err
+}
+
+func (d *dialWatch) ListenSerialNetworkPacket(ctx context.Context, destination M.Socksaddr, destinationAddresses []netip.Addr, strategy *C.NetworkStrategy) (net.PacketConn, netip.Addr, error) {
+	if parallelDialer, ok := d.Dialer.(boxDialer.ParallelNetworkDialer); ok {
+		return parallelDialer.ListenSerialNetworkPacket(ctx, destination, destinationAddresses, strategy)
+	}
+	if len(destinationAddresses) > 0 {
+		return N.ListenSerial(ctx, d.Dialer, destination, destinationAddresses)
+	}
+	conn, err := d.Dialer.ListenPacket(ctx, destination)
+	return conn, netip.Addr{}, err
+}
+
 // packetFilterConn applies abuseGuard.filterPackets to what the client
-// sends. Like the limiter, it exposes its upstream for type casts but is not
-// replaceable, so copy loops cannot read around it.
+// sends. Like the limiter, it is not reader-replaceable so copy loops cannot
+// read around it, while writes unwrap directly for batched UDP downloads.
 type packetFilterConn struct {
 	N.PacketConn
 	ctx   context.Context
@@ -337,6 +398,14 @@ func (c *packetFilterConn) ReadPacket(buffer *buf.Buffer) (M.Socksaddr, error) {
 		if err != nil {
 			return destination, err
 		}
+		if c.guard.auditor != nil && c.guard.auditor.enabled() {
+			if rule, hit := c.guard.auditor.match(destinationHost(destination), "", buffer.Bytes()); hit {
+				c.guard.auditor.record(c.user.id, rule.ID)
+				c.guard.logger.InfoContext(c.ctx, "[", c.user.id, "] blocked by detect rule ", rule.ID, ": ", destination)
+				buffer.Resize(start, 0)
+				continue
+			}
+		}
 		kind, protocol, drop := c.guard.dropsPacket(destination, buffer.Bytes())
 		if !drop {
 			return destination, nil
@@ -344,6 +413,10 @@ func (c *packetFilterConn) ReadPacket(buffer *buf.Buffer) (M.Socksaddr, error) {
 		c.guard.hit(c.ctx, c.user, kind, protocol, time.Now(), destination)
 		buffer.Resize(start, 0)
 	}
+}
+
+func (c *packetFilterConn) WriterReplaceable() bool {
+	return true
 }
 
 func (c *packetFilterConn) Upstream() any {

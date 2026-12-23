@@ -60,7 +60,18 @@ func newSignatureSet(options option.AbuseSignaturesOptions, exploits, mining boo
 		},
 		path:   options.Path,
 		url:    options.URL,
-		client: &http.Client{Timeout: constant.SignatureFetchTimeout},
+		client: &http.Client{
+			Timeout: constant.SignatureFetchTimeout,
+			CheckRedirect: func(req *http.Request, via []*http.Request) error {
+				if req.URL.Scheme != "https" {
+					return E.New("refusing redirect to non-https URL: ", req.URL.Scheme)
+				}
+				if len(via) >= 10 {
+					return E.New("stopped after 10 redirects")
+				}
+				return nil
+			},
+		},
 	}
 	signatures, err := abuse.CompileSignatures(set.enabled, abuse.BuiltinSignatures)
 	if err != nil {
@@ -177,7 +188,7 @@ func (s *signatureSet) refreshURL(ctx context.Context) (bool, error) {
 	default:
 		return false, E.New("HTTP ", response.Status)
 	}
-	s.remote.version = response.Header.Get("ETag")
+	etag := response.Header.Get("ETag")
 	content, err := readLimited(func() (io.ReadCloser, error) { return response.Body, nil })
 	if err != nil {
 		return false, err
@@ -186,6 +197,7 @@ func (s *signatureSet) refreshURL(ctx context.Context) (bool, error) {
 	if err != nil {
 		return false, err
 	}
+	s.remote.version = etag
 	s.remote.specs = specs
 	return true, nil
 }

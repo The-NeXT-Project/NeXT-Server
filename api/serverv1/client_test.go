@@ -101,3 +101,40 @@ func TestDetectRuleTypes(t *testing.T) {
 		t.Fatalf("rules: %+v", rules)
 	}
 }
+
+func TestClientRefusesUnsafeRedirectsAndNonFiniteNumbers(t *testing.T) {
+	otherHost := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Write([]byte(`{"data": []}`))
+	}))
+	defer otherHost.Close()
+
+	panel := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/server/v1/info":
+			http.Redirect(w, r, otherHost.URL+"/api/server/v1/info", http.StatusFound)
+		case "/api/server/v1/heartbeat":
+			http.Redirect(w, r, "/api/server/v1/heartbeat2", http.StatusFound)
+		default:
+			w.Write([]byte(`{"data": {}}`))
+		}
+	}))
+	defer panel.Close()
+
+	client, err := NewClient(option.ServerOptions{URL: panel.URL, Key: "secret"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = client.FetchNodeConfig(context.Background()); err == nil {
+		t.Error("followed cross-host redirect")
+	}
+	if err = client.Heartbeat(context.Background(), 1); err == nil {
+		t.Error("followed redirect on PUT request")
+	}
+
+	for _, raw := range []string{`"NaN"`, `"Inf"`, `"-Inf"`} {
+		var n Number
+		if err = json.Unmarshal([]byte(raw), &n); err == nil {
+			t.Errorf("accepted non-finite number %s", raw)
+		}
+	}
+}
