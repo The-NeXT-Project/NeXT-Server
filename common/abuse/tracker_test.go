@@ -48,8 +48,8 @@ func TestFloodTotal(t *testing.T) {
 			t.Fatal("crossed early")
 		}
 	}
-	if verdict, crossed := tracker.Connect(limits, start, destination("198.51.100.1", 80)); !crossed || verdict.Kind != Flood {
-		t.Fatal("sixth connection did not cross")
+	if verdict, crossed := tracker.Connect(limits, start, destination("198.51.100.1", 80)); !crossed || verdict.Kind != Flood || !strings.Contains(verdict.Reason, "198.51.100.1:80") {
+		t.Fatalf("sixth connection did not cross with destination: %v %+v", crossed, verdict)
 	}
 }
 
@@ -87,8 +87,8 @@ func TestFailedDestinations(t *testing.T) {
 	for i := 0; i < 2; i++ {
 		tracker.Fail(limits, start.Add(time.Minute), destination("203.0.113.10", uint16(22+i)))
 	}
-	if verdict, crossed := tracker.Fail(limits, start.Add(time.Minute), destination("203.0.113.11", 22)); !crossed || verdict.Kind != PortScan {
-		t.Fatal("fourth failed destination did not cross")
+	if verdict, crossed := tracker.Fail(limits, start.Add(time.Minute), destination("203.0.113.11", 22)); !crossed || verdict.Kind != PortScan || !strings.Contains(verdict.Reason, "203.0.113.11:22") {
+		t.Fatalf("fourth failed destination did not cross with destination: %v %+v", crossed, verdict)
 	}
 }
 
@@ -160,7 +160,7 @@ func TestLogin(t *testing.T) {
 	tracker.Login(limits, start, destination("203.0.113.2", 22))
 	tracker.Login(limits, start, destination("2001:db8::1", 22))
 	verdict, crossed = tracker.Login(limits, start, destination("203.0.113.4", 3306))
-	if !crossed || !strings.Contains(verdict.Reason, "4 hosts") {
+	if !crossed || !strings.Contains(verdict.Reason, "4 hosts") || !strings.Contains(verdict.Reason, "203.0.113.4:3306") {
 		t.Fatalf("fourth host: %v %+v", crossed, verdict)
 	}
 	if _, crossed = tracker.Login(limits, start.Add(time.Minute), destination("203.0.113.5", 22)); crossed {

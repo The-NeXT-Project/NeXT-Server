@@ -28,6 +28,12 @@ The node listens on `offset_port_node`, falling back to `offset_port_user`, then
 ```jsonc
 {
   "log": { "level": "info" },        // sing-box log options
+  "access_log": {                    // optional per-connection audit log (off by default)
+    "path": "/var/log/next-server/access.log",
+    "max_size_mb": 50,
+    "max_files": 14,
+    "max_age_days": 14
+  },
   "servers": [
     {
       "url": "https://panel.example.com",
@@ -63,6 +69,31 @@ TLS node types (TUIC, Hysteria2, AnyTLS, Trojan, and VMess with `"security": "tl
 - Nothing: a self-signed certificate is generated, and clients connect only with `allow_insecure` set on the node.
 
 The panel's `host` becomes the server name.
+
+### Connection access log
+
+`access_log` is off by default. When enabled, every allowed and refused proxied connection is recorded asynchronously on a single line with its UTC timestamp, panel user ID, client source IP, network (`tcp`/`udp`), destination, resolved IPs (for domain destinations, up to 8), sniffed host (when different from the destination domain), and refusal reason:
+
+```jsonc
+"access_log": {
+  "disabled": false,
+  "path": "/var/log/next-server/access.log", // empty writes to the main logger at info
+  "max_size_mb": 50,                         // rotate at this size (MiB); < 0 disables
+  "max_files": 14,                           // rotated files to keep; < 0 disables
+  "max_age_days": 14,                        // delete rotated files older than this; < 0 disables
+  "no_compress": false,                      // gzip rotated files by default
+  "queue_size": 4096                         // drop entries instead of blocking when full
+}
+```
+
+Example lines:
+
+```text
+2026-12-28T01:02:03.456Z act=allow user=77 src=198.51.100.5 net=tcp dst=example.com:443 ip=93.184.216.34
+2026-12-28T01:02:04.100Z act=refuse user=77 src=198.51.100.5 net=tcp dst=203.0.113.8:25 reason="port 25 is blocked: 203.0.113.8:25"
+```
+
+Inside a full-cone UDP session, each distinct destination reached is logged (deduplicated per minute per session), and mid-session detect-rule or abuse drops are logged with `act=refuse`. With multiple entries in `servers`, lines also include `srv=server[N]`. Search active and rotated gzip logs with `zgrep -F 'dst=203.0.113.8:' /var/log/next-server/access*.log*`.
 
 ### Abuse checks
 

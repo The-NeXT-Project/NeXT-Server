@@ -6,7 +6,8 @@ import (
 )
 
 type Options struct {
-	Log *boxOption.LogOptions `json:"log,omitempty"`
+	Log       *boxOption.LogOptions `json:"log,omitempty"`
+	AccessLog *AccessLogOptions     `json:"access_log,omitempty"`
 	// Sentry needs a build with -tags with_sentry.
 	Sentry *SentryOptions `json:"sentry,omitempty"`
 	// Pprof needs a build with -tags with_pprof.

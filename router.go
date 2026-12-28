@@ -48,6 +48,7 @@ func (s *Server) RouteConnectionEx(ctx context.Context, conn net.Conn, metadata 
 	if err != nil {
 		closeEarly(err)
 		s.logRefusal(ctx, user, err)
+		s.logAccessRefuse(user, metadata, N.NetworkTCP, err)
 		return
 	}
 	if s.auditor.enabled() || s.abuse.inspectsPayload() {
@@ -56,6 +57,7 @@ func (s *Server) RouteConnectionEx(ctx context.Context, conn net.Conn, metadata 
 			closeEarly(err)
 			if !E.IsClosedOrCanceled(err) {
 				s.logRefusal(ctx, user, err)
+				s.logAccessRefuse(user, metadata, N.NetworkTCP, err)
 			}
 			return
 		}
@@ -65,23 +67,26 @@ func (s *Server) RouteConnectionEx(ctx context.Context, conn net.Conn, metadata 
 	if err = s.abuse.admit(ctx, user, N.NetworkTCP, target); err != nil {
 		closeEarly(err)
 		s.logRefusal(ctx, user, err)
+		s.logAccessRefuse(user, metadata, N.NetworkTCP, err)
 		return
 	}
 	if resolveErr != nil {
 		closeEarly(resolveErr)
-		s.logger.DebugContext(ctx, resolveErr)
+		s.logger.DebugContext(ctx, "[", user.id, "] ", resolveErr)
 		return
 	}
 	err = s.checkDestination(&metadata)
 	if err != nil {
 		closeEarly(err)
 		s.logger.DebugContext(ctx, "[", user.id, "] ", err)
+		s.logAccessRefuse(user, metadata, N.NetworkTCP, err)
 		return
 	}
 	if err = scopeCtx.Err(); err != nil {
 		closeEarly(err)
 		return
 	}
+	s.logAccessAllow(user, metadata, N.NetworkTCP)
 	done := user.open(metadata.Source.Addr)
 	if limiter := user.limiter.Load(); limiter != nil {
 		conn = limiter.Conn(scopeCtx, conn)
@@ -120,6 +125,7 @@ func (s *Server) RoutePacketConnectionEx(ctx context.Context, conn N.PacketConn,
 	if err != nil {
 		closeEarly(err)
 		s.logRefusal(ctx, user, err)
+		s.logAccessRefuse(user, metadata, N.NetworkUDP, err)
 		return
 	}
 	if s.auditor.enabled() || s.abuse.inspectsPayload() {
@@ -128,6 +134,7 @@ func (s *Server) RoutePacketConnectionEx(ctx context.Context, conn N.PacketConn,
 			closeEarly(err)
 			if !E.IsClosedOrCanceled(err) {
 				s.logRefusal(ctx, user, err)
+				s.logAccessRefuse(user, metadata, N.NetworkUDP, err)
 			}
 			return
 		}
@@ -137,27 +144,35 @@ func (s *Server) RoutePacketConnectionEx(ctx context.Context, conn N.PacketConn,
 	if err = s.abuse.admit(ctx, user, N.NetworkUDP, target); err != nil {
 		closeEarly(err)
 		s.logRefusal(ctx, user, err)
+		s.logAccessRefuse(user, metadata, N.NetworkUDP, err)
 		return
 	}
 	if resolveErr != nil {
 		closeEarly(resolveErr)
-		s.logger.DebugContext(ctx, resolveErr)
+		s.logger.DebugContext(ctx, "[", user.id, "] ", resolveErr)
 		return
 	}
 	err = s.checkDestination(&metadata)
 	if err != nil {
 		closeEarly(err)
 		s.logger.DebugContext(ctx, "[", user.id, "] ", err)
+		s.logAccessRefuse(user, metadata, N.NetworkUDP, err)
 		return
 	}
 	if err = scopeCtx.Err(); err != nil {
 		closeEarly(err)
 		return
 	}
+	var initialUDP M.Socksaddr
+	if s.accessLog != nil && metadata.Destination.IsValid() && (metadata.Destination.IsFqdn() || !metadata.Destination.Addr.IsUnspecified()) {
+		s.logAccessAllow(user, metadata, N.NetworkUDP)
+		initialUDP = metadata.Destination
+	}
 	done := user.open(metadata.Source.Addr)
 	// Innermost, so that dropped packets use up neither the speed limit nor
 	// the user's traffic.
-	conn = s.abuse.filterPackets(ctx, user, conn)
+	conn = s.abuse.filterPackets(ctx, user, conn, metadata.Source.Addr)
+	conn = s.accessLog.wrapPacketConn(conn, s.accessLogTag, user.id, metadata.Source.Addr, initialUDP)
 	if limiter := user.limiter.Load(); limiter != nil {
 		conn = limiter.PacketConn(scopeCtx, conn)
 	}
@@ -201,6 +216,47 @@ func (s *Server) logRefusal(ctx context.Context, user *userState, err error) {
 	} else {
 		s.logger.InfoContext(ctx, "[", user.id, "] ", err)
 	}
+}
+
+func (s *Server) logAccessAllow(user *userState, metadata boxAdapter.InboundContext, network string) {
+	if s.accessLog == nil {
+		return
+	}
+	var resolved []netip.Addr
+	if len(metadata.DestinationAddresses) > 0 {
+		resolved = append([]netip.Addr(nil), metadata.DestinationAddresses...)
+	}
+	s.accessLog.log(accessEntry{
+		server:      s.accessLogTag,
+		action:      "allow",
+		userID:      user.id,
+		source:      metadata.Source.Addr,
+		network:     network,
+		destination: metadata.Destination,
+		resolved:    resolved,
+		host:        metadata.Domain,
+	})
+}
+
+func (s *Server) logAccessRefuse(user *userState, metadata boxAdapter.InboundContext, network string, err error) {
+	if s.accessLog == nil || err == nil {
+		return
+	}
+	var resolved []netip.Addr
+	if len(metadata.DestinationAddresses) > 0 {
+		resolved = append([]netip.Addr(nil), metadata.DestinationAddresses...)
+	}
+	s.accessLog.log(accessEntry{
+		server:      s.accessLogTag,
+		action:      "refuse",
+		userID:      user.id,
+		source:      metadata.Source.Addr,
+		network:     network,
+		destination: metadata.Destination,
+		resolved:    resolved,
+		host:        metadata.Domain,
+		reason:      err.Error(),
+	})
 }
 
 func (s *Server) connectionUser(ctx context.Context) (*userState, error) {

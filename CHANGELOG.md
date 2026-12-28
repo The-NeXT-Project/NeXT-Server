@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- **Connection access log (`access_log`).** Optional, off by default. Records every allowed and refused proxied TCP/UDP connection (including distinct destinations inside full-cone UDP sessions and mid-session UDP drops) with UTC timestamp, panel user ID, source IP, destination, resolved IPs (for domains), sniffed host, and refusal reason. Writes asynchronously to a self-rotating, gzip-compressed file (defaults: 50 MiB, 14 files, 14 days, queue 4096) or to the main logger when `path` is empty, without blocking proxy traffic. Adds `LogsDirectory=next-server` to the example systemd unit.
+- **User attribution in standard logs.** Connection errors/warnings from sing-box/sing-mux and DNS lookup failures now include `[userID]`, and total-flood / host-spray / unreachable-scan ban verdicts now include the triggering destination (`last <dest>`).
+
+### Dependencies
+
+- Updated `sing-box` to `v1.14.11` and its matching `sagernet` dependencies (`sing-quic`, `sing-shadowsocks`, `sing-vmess`, `gliderssh`, `sing-mux`, `sing-openconnect`, `sing-shadowsocks2`).
+
 ## v1.3.2
 
 ### Changed

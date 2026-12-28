@@ -22,6 +22,7 @@ type Instance struct {
 	options    option.Options
 	logFactory log.Factory
 	logger     log.ContextLogger
+	accessLog  *accessLogger
 	reporter   reporter.Reporter
 	profiler   io.Closer
 	servers    []*Server
@@ -61,15 +62,26 @@ func newInstance(ctx context.Context, options option.Options, errorReporter repo
 		logger:     reporter.WrapLogger(logFactory.Logger(), errorReporter),
 		reporter:   errorReporter,
 	}
+	accessLog, err := newAccessLogger(options.AccessLog, instance.logger)
+	if err != nil {
+		_ = logFactory.Close()
+		return nil, err
+	}
+	instance.accessLog = accessLog
 	for index, serverOptions := range options.Servers {
 		logger := instance.logger
+		serverTag := ""
 		if len(options.Servers) > 1 {
-			logger = reporter.WrapLogger(logFactory.NewLogger(F.ToString("server[", index, "]")), errorReporter)
+			serverTag = F.ToString("server[", index, "]")
+			logger = reporter.WrapLogger(logFactory.NewLogger(serverTag), errorReporter)
 		}
 		server, err := NewServer(ctx, logger, errorReporter, serverOptions)
 		if err != nil {
+			_ = accessLog.Close()
+			_ = logFactory.Close()
 			return nil, E.Cause(err, "server[", index, "]")
 		}
+		server.setAccessLog(accessLog, serverTag)
 		instance.servers = append(instance.servers, server)
 	}
 	return instance, nil
@@ -117,6 +129,9 @@ func (i *Instance) Close() error {
 	}
 	if i.profiler != nil {
 		errs = append(errs, i.profiler.Close())
+	}
+	if i.accessLog != nil {
+		errs = append(errs, i.accessLog.Close())
 	}
 	errs = append(errs, i.logFactory.Close(), i.reporter.Close())
 	return E.Errors(errs...)

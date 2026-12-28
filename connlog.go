@@ -5,6 +5,7 @@ import (
 	"errors"
 
 	"github.com/sagernet/sing-box/log"
+	"github.com/sagernet/sing/common/auth"
 	E "github.com/sagernet/sing/common/exceptions"
 
 	"golang.org/x/net/http2"
@@ -23,6 +24,12 @@ type connectionLogger struct {
 }
 
 func (l connectionLogger) ErrorContext(ctx context.Context, args ...any) {
+	if userID, loaded := auth.UserFromContext[int](ctx); loaded {
+		prefixed := make([]any, 0, len(args)+3)
+		prefixed = append(prefixed, "[", userID, "] ")
+		prefixed = append(prefixed, args...)
+		args = prefixed
+	}
 	if isConnectionClosed(args) {
 		l.ContextLogger.DebugContext(ctx, args...)
 	} else {

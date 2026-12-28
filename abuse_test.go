@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"net"
+	"net/netip"
 	"os"
 	"slices"
 	"strings"
@@ -123,7 +124,7 @@ func TestPacketFilter(t *testing.T) {
 	add("198.51.100.3:25", "spam")
 	add("198.51.100.4:4672", "\xe4\x60")
 	add("198.51.100.1:443", "second")
-	conn := guard.filterPackets(context.Background(), user, source)
+	conn := guard.filterPackets(context.Background(), user, source, netip.Addr{})
 
 	for _, want := range []string{"first", "second"} {
 		buffer := buf.NewPacket()
@@ -215,7 +216,7 @@ func TestPacketFilterAppliesDetectRulesAndAllowsWriteUnwrap(t *testing.T) {
 	}
 	add("198.51.100.1:53", "query for forbidden.example")
 	add("198.51.100.1:53", "clean")
-	conn := guard.filterPackets(context.Background(), user, source)
+	conn := guard.filterPackets(context.Background(), user, source, netip.Addr{})
 	pfc, ok := conn.(*packetFilterConn)
 	if !ok || !pfc.WriterReplaceable() {
 		t.Fatal("packetFilterConn should wrap for detect rules and be writer-replaceable")

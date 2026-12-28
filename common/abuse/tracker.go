@@ -138,6 +138,9 @@ func (t *Tracker) ConnectUDP(limits *Limits, now time.Time, destination M.Socksa
 	}
 	window.total++
 	if limits.Connections > 0 && window.total > limits.Connections {
+		if known {
+			return t.trip(Flood, F.ToString(window.total, " connections within ", limits.FloodWindow.String(), ", last ", destination.String()))
+		}
 		return t.trip(Flood, F.ToString(window.total, " connections within ", limits.FloodWindow.String()))
 	}
 	if known && limits.ConnectionsPerDestination > 0 {
@@ -187,7 +190,7 @@ func (t *Tracker) Connect(limits *Limits, now time.Time, destination M.Socksaddr
 		}
 		window.total++
 		if limits.Connections > 0 && window.total > limits.Connections {
-			return t.trip(Flood, F.ToString(window.total, " connections within ", limits.FloodWindow.String()))
+			return t.trip(Flood, F.ToString(window.total, " connections within ", limits.FloodWindow.String(), ", last ", destination.String()))
 		}
 		if limits.ConnectionsPerDestination > 0 {
 			count, seen := window.destinations[destination]
@@ -245,7 +248,7 @@ func (t *Tracker) Login(limits *Limits, now time.Time, destination M.Socksaddr) 
 			}
 			window.hosts[host] = struct{}{}
 			if len(window.hosts) > limits.LoginHosts {
-				return t.trip(BruteForce, F.ToString(len(window.hosts), " hosts on login ports within ", limits.LoginWindow.String()))
+				return t.trip(BruteForce, F.ToString(len(window.hosts), " hosts on login ports within ", limits.LoginWindow.String(), ", last ", destination.String()))
 			}
 		}
 	}
@@ -282,7 +285,7 @@ func (t *Tracker) Fail(limits *Limits, now time.Time, destination M.Socksaddr) (
 	}
 	window.failed[destination] = struct{}{}
 	if len(window.failed) > limits.FailedDestinations {
-		return t.trip(PortScan, F.ToString(len(window.failed), " unreachable destinations within ", limits.ScanWindow.String()))
+		return t.trip(PortScan, F.ToString(len(window.failed), " unreachable destinations within ", limits.ScanWindow.String(), ", last ", destination.String()))
 	}
 	return Verdict{}, false
 }

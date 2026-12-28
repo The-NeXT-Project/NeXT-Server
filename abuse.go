@@ -30,8 +30,10 @@ import (
 // their open connections. Hits go to the panel as detect logs of the configured
 // rule, at most once per AbuseNoticeInterval per user and kind.
 type abuseGuard struct {
-	logger  log.ContextLogger
-	auditor *auditor
+	logger       log.ContextLogger
+	auditor      *auditor
+	accessLog    *accessLogger
+	accessLogTag string
 
 	banDuration time.Duration
 	p2p         bool
@@ -244,11 +246,11 @@ func (g *abuseGuard) checkPacket(ctx context.Context, user *userState, metadata 
 // match P2P, or hit a panel detect rule, as a firewall would, so that the rest
 // of the session carries on: a full-cone session sends each packet where it
 // says, and a client may well open it with something else.
-func (g *abuseGuard) filterPackets(ctx context.Context, user *userState, conn N.PacketConn) N.PacketConn {
+func (g *abuseGuard) filterPackets(ctx context.Context, user *userState, conn N.PacketConn, source netip.Addr) N.PacketConn {
 	if !g.p2p && len(g.blockedPorts) == 0 && (g.auditor == nil || !g.auditor.enabled()) {
 		return conn
 	}
-	return &packetFilterConn{PacketConn: conn, ctx: ctx, guard: g, user: user}
+	return &packetFilterConn{PacketConn: conn, ctx: ctx, guard: g, user: user, source: source}
 }
 
 // dropsPacket returns the kind of abuse a packet is, and for P2P the protocol.
@@ -309,9 +311,9 @@ func (g *abuseGuard) ban(ctx context.Context, user *userState, verdict abuse.Ver
 // hit logs and reports a refused connection, unless the user had one of the
 // same kind within AbuseNoticeInterval. protocol names what was found: the
 // P2P protocol, or the signature.
-func (g *abuseGuard) hit(ctx context.Context, user *userState, kind abuse.Kind, protocol string, now time.Time, destination M.Socksaddr) {
+func (g *abuseGuard) hit(ctx context.Context, user *userState, kind abuse.Kind, protocol string, now time.Time, destination M.Socksaddr) bool {
 	if !user.abuse.Notice(kind, now, constant.AbuseNoticeInterval) {
-		return
+		return false
 	}
 	what := kind.String()
 	if protocol != "" {
@@ -319,6 +321,7 @@ func (g *abuseGuard) hit(ctx context.Context, user *userState, kind abuse.Kind, 
 	}
 	g.logger.InfoContext(ctx, "[", user.id, "] ", what, " refused: ", destination, " (repeats within ", constant.AbuseNoticeInterval.String(), " are not logged)")
 	g.report(user, kind)
+	return true
 }
 
 func (g *abuseGuard) report(user *userState, kind abuse.Kind) {
@@ -386,9 +389,10 @@ func (d *dialWatch) ListenSerialNetworkPacket(ctx context.Context, destination M
 // read around it, while writes unwrap directly for batched UDP downloads.
 type packetFilterConn struct {
 	N.PacketConn
-	ctx   context.Context
-	guard *abuseGuard
-	user  *userState
+	ctx    context.Context
+	guard  *abuseGuard
+	user   *userState
+	source netip.Addr
 }
 
 func (c *packetFilterConn) ReadPacket(buffer *buf.Buffer) (M.Socksaddr, error) {
@@ -402,6 +406,15 @@ func (c *packetFilterConn) ReadPacket(buffer *buf.Buffer) (M.Socksaddr, error) {
 			if rule, hit := c.guard.auditor.match(destinationHost(destination), "", buffer.Bytes()); hit {
 				c.guard.auditor.record(c.user.id, rule.ID)
 				c.guard.logger.InfoContext(c.ctx, "[", c.user.id, "] blocked by detect rule ", rule.ID, ": ", destination)
+				c.guard.accessLog.log(accessEntry{
+					server:      c.guard.accessLogTag,
+					action:      "refuse",
+					userID:      c.user.id,
+					source:      c.source,
+					network:     N.NetworkUDP,
+					destination: destination,
+					reason:      E.New("blocked by detect rule ", rule.ID).Error(),
+				})
 				buffer.Resize(start, 0)
 				continue
 			}
@@ -410,7 +423,21 @@ func (c *packetFilterConn) ReadPacket(buffer *buf.Buffer) (M.Socksaddr, error) {
 		if !drop {
 			return destination, nil
 		}
-		c.guard.hit(c.ctx, c.user, kind, protocol, time.Now(), destination)
+		if c.guard.hit(c.ctx, c.user, kind, protocol, time.Now(), destination) {
+			reason := kind.String()
+			if protocol != "" {
+				reason += " (" + protocol + ")"
+			}
+			c.guard.accessLog.log(accessEntry{
+				server:      c.guard.accessLogTag,
+				action:      "refuse",
+				userID:      c.user.id,
+				source:      c.source,
+				network:     N.NetworkUDP,
+				destination: destination,
+				reason:      reason + " refused",
+			})
+		}
 		buffer.Resize(start, 0)
 	}
 }

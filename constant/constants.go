@@ -38,6 +38,14 @@ const (
 	AbuseNoticeInterval = time.Minute
 )
 
+// Access log defaults (option.AccessLogOptions).
+const (
+	DefaultAccessLogMaxSizeMB  = 50
+	DefaultAccessLogMaxFiles   = 14
+	DefaultAccessLogMaxAgeDays = 14
+	DefaultAccessLogQueueSize  = 4096
+)
+
 var (
 	// DefaultBlockedPorts are refused unless configured otherwise: SMTP, which
 	// spam goes out on, and MS-RPC and NetBIOS/SMB, which worms spread on and

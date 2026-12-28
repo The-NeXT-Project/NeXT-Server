@@ -43,9 +43,11 @@ type Server struct {
 	connections   *route.ConnectionManager
 	users         *userTable
 	// local is nil with allow_private_destinations.
-	local   *localAddresses
-	auditor *auditor
-	abuse   *abuseGuard
+	local        *localAddresses
+	auditor      *auditor
+	abuse        *abuseGuard
+	accessLog    *accessLogger
+	accessLogTag string
 
 	pullInterval time.Duration
 	pushInterval time.Duration
@@ -133,6 +135,13 @@ func NewServer(ctx context.Context, logger log.ContextLogger, errorReporter repo
 		server.pushInterval = constant.DefaultPushInterval
 	}
 	return server, nil
+}
+
+func (s *Server) setAccessLog(al *accessLogger, tag string) {
+	s.accessLog = al
+	s.accessLogTag = tag
+	s.abuse.accessLog = al
+	s.abuse.accessLogTag = tag
 }
 
 // Start fetches the node from the panel and serves it. A panel that cannot be

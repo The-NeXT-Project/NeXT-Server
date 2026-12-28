@@ -13,6 +13,7 @@ ProtectSystem=strict
 ProtectHome=yes
 PrivateTmp=yes
 ReadWritePaths=/etc/next-server
+LogsDirectory=next-server
 ExecStart=/usr/bin/next-server -c /etc/next-server/config.json
 #ExecReload=/bin/kill -HUP $MAINPID
 Restart=on-failure
