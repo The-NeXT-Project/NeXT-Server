@@ -1,11 +1,23 @@
 # Changelog
 
-## Unreleased
+## v1.4.0
 
 ### Added
 
 - **Connection access log (`access_log`).** Optional, off by default. Records every allowed and refused proxied TCP/UDP connection (including distinct destinations inside full-cone UDP sessions and mid-session UDP drops) with UTC timestamp, panel user ID, source IP, destination, resolved IPs (for domains), sniffed host, and refusal reason. Writes asynchronously to a self-rotating, gzip-compressed file (defaults: 50 MiB, 14 files, 14 days, queue 4096) or to the main logger when `path` is empty, without blocking proxy traffic. Adds `LogsDirectory=next-server` to the example systemd unit.
 - **User attribution in standard logs.** Connection errors/warnings from sing-box/sing-mux and DNS lookup failures now include `[userID]`, and total-flood / host-spray / unreachable-scan ban verdicts now include the triggering destination (`last <dest>`).
+
+### Security
+
+- Bounded TCP protocol auth headers, first UDP packet inspection, and DNS lookups with deadlines; captured per-user ban scope before inspection/resolution and wired it into the rate limiter.
+- Normalized FQDNs, tracked resolved IPs for abuse checks, enforced UDP session flood limits, applied panel detect rules to mid-session UDP packets, and capped per-user tracked source IPs.
+- Blocked additional special IPv4/IPv6 ranges (including NAT64, SIIT, discard, site-local) and `localhost` domains under `front_proxy`.
+- Hardened the example systemd unit, rejected HTTP downgrades/unsafe redirects in panel and signature HTTP clients, and validated `front_proxy` server addresses and non-finite JSON numbers.
+
+### Performance
+
+- Preserved dual-stack Happy Eyeballs and zero-copy/batched UDP I/O through `privateFilterDialer`, `dialWatch`, `privateFilterPacketConn`, and `packetFilterConn`.
+- Cached rate-limiter burst atomically, skipped rebuilding VMess/Trojan/AnyTLS services when credentials are unchanged, skipped sniffing on server-first ports, capped detect-rule payload scans to 16 KiB, and pruned expired abuse windows on push.
 
 ### Dependencies
 
